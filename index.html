@@ -89,6 +89,9 @@ input[type=range] { accent-color: var(--ink); width: 130px; }
 .dist i { display: block; height: 12px; background: var(--ink); border-radius: 3px; min-width: 3px; }
 .dist i.me { background: var(--good); }
 
+#hint { margin-bottom: 12px; background: var(--card); border-radius: 12px; padding: 10px 14px; }
+#hint b { font-size: 20px; letter-spacing: .06em; margin-left: 4px; }
+
 /* genre picker */
 #viewPick h2 { font-size: clamp(30px, 6vw, 46px); line-height: 1.05; letter-spacing: -.02em; margin: 8px 0 6px; text-wrap: balance; }
 #picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 176px), 1fr)); gap: 12px; }
@@ -167,6 +170,7 @@ textarea { resize: vertical; min-height: 92px; }
   #streak { order: 3; width: 100%; }
   #streak:empty { display: none; }
   .tries { margin: 8px 0 14px; }
+  .tries li { padding: 3px 0; min-height: 31px; }
   .tries li:not(.now):not(.used) { display: none; }
   .song { grid-template-columns: 36px minmax(0,1fr) auto; }
   .song .artist { grid-column: 2 / 4; grid-row: 2; }
@@ -224,6 +228,7 @@ textarea { resize: vertical; min-height: 92px; }
             <p class="sub" id="sub"></p>
           </div>
           <ol class="tries" id="tries"></ol>
+          <p id="hint" role="status" hidden></p>
           <form id="guessForm" autocomplete="off">
             <div class="combo">
               <ul id="options" role="listbox" aria-label="Matching songs" hidden></ul>
@@ -807,6 +812,17 @@ function drawPlay(on) {
 }
 const NAMES = { miss: 'Wrong', near: 'Right artist', win: 'Correct', skip: '' };
 let artUrl = null;
+// "Bijelo Dugme" -> "B. D."  Only the main artist counts when several are listed.
+const initials = text => text.split(/,\s/)[0].replace(/[\[(](\S+?)[\])](?=\S)/g, '$1').replace(/[\[(].*?[\])]/g, ' ').split(/[\s/]+/)
+  .map(w => (w.match(/[\p{L}\p{N}]/u) || [''])[0].toUpperCase()).filter(Boolean).map(c => c + '.').join(' ');
+function drawHint() {
+  const r = round, artist = initials(r.song.artist || ''), clue = artist || initials(r.song.title);
+  $('hint').hidden = r.over || r.failed || !r.buffer || r.tries.length !== 5 || !clue;
+  if ($('hint').hidden) return $('hint').replaceChildren();
+  const letters = document.createElement('b');
+  letters.textContent = clue;
+  $('hint').replaceChildren(`Hint: the ${artist ? 'artist' : 'title'}’s ${clue.includes(' ') ? 'initials are' : 'initial is'}`, ' ', letters);
+}
 function drawRound() {
   const r = round, n = r.tries.length, ready = !!r.buffer;
   drawRings(); drawPlay(false);
@@ -822,6 +838,7 @@ function drawRound() {
     }
     return li;
   }));
+  drawHint();
   $('guessForm').hidden = r.over || r.failed;
   $('result').hidden = !(r.over || r.failed);
   $('tries').hidden = r.over || r.failed;
