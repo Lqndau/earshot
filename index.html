@@ -300,7 +300,45 @@ const tx = (mode, work) => new Promise((ok, fail) => {
 let songs = [];
 
 /* ---------- Spotify playlists ---------- */
-let playlists = [], published = false; // published: online copy with built-in playlists, no server
+let playlists = [], published = false; // published: the online copy, with built-in playlists
+// Playlists added in the online copy are kept in this browser only.
+const mine = () => playlists.filter(p => p.mine);
+const saveMine = () => localStorage.setItem('earshot.mine', JSON.stringify(mine()));
+async function readOnline(kind, id) {
+  let res, data;
+  try { res = await fetch(`api/playlist/${kind}/${id}`); } catch { throw new Error('You seem to be offline.'); }
+  try { data = await res.json(); } catch { throw new Error('This copy of Earshot can’t add playlists.'); }
+  if (!res.ok) throw new Error(data.error);
+  return { ...data, mine: true };
+}
+async function addOnline(text) {
+  const found = new Map([...text.matchAll(/(playlist|album)[/:]([A-Za-z0-9]{22})/g)].map(m => [m[2], m[1]]));
+  const errors = new Set();
+  let added = 0;
+  if (!found.size) errors.add('That doesn’t look like a Spotify playlist link.');
+  await Promise.all([...found].slice(0, 20).map(async ([id, kind]) => {
+    if (playlists.some(p => p.id === id && !p.mine)) return errors.add('That playlist is already built in.');
+    try {
+      const fresh = await readOnline(kind, id), at = playlists.findIndex(p => p.id === id);
+      if (at < 0) playlists.push(fresh); else playlists[at] = fresh;
+      delete settings.off[id];
+      added++;
+    } catch (e) { errors.add(e.message); }
+  }));
+  if (added) {
+    save('settings', settings);
+    try { saveMine(); } catch { errors.add('This browser won’t save them, so they’ll be gone when you close the page.'); }
+  }
+  return { playlists, added, errors: [...errors] };
+}
+// Pick up songs added on Spotify since a playlist was last read.
+async function refreshMine() {
+  const old = mine().filter(p => Date.now() - p.read > 24 * 3600 * 1000);
+  if (!old.length) return;
+  await Promise.all(old.map(async p => { try { Object.assign(p, await readOnline(p.kind, p.id)); } catch {} }));
+  try { saveMine(); } catch {}
+  drawPlaylists(); poolChanged();
+}
 // Everything a round can pick from: your files plus each ticked playlist, without repeats.
 let poolCache = null, choiceCache = null;
 function pool() {
@@ -341,8 +379,13 @@ async function loadPlaylists() {
       if (!res.ok) throw 0;
       playlists = await res.json();
       published = true;
-      $('spotifyOn').hidden = false; $('linkForm').hidden = true;
-      $('linkNote').textContent = 'Tick the playlists you want to play from.';
+      try {
+        const saved = JSON.parse(localStorage.getItem('earshot.mine')) || [];
+        playlists.push(...saved.filter(p => !playlists.some(b => b.id === p.id)));
+      } catch {}
+      $('spotifyOn').hidden = false;
+      $('linkNote').textContent = 'Playlists you add are saved on this device. They must be public, and Spotify shares up to the first 100 songs of each.';
+      refreshMine();
     } catch { $('spotifyOff').hidden = false; }
   }
 }
@@ -361,11 +404,16 @@ function drawPlaylists() {
     text.append(name, info); lab.append(box, text);
     rm.className = 'btn small'; rm.textContent = 'Remove'; rm.setAttribute('aria-label', 'Remove ' + p.name);
     rm.onclick = async () => {
+      if (published) {
+        playlists = playlists.filter(x => x !== p);
+        try { saveMine(); } catch {}
+        drawPlaylists(); return poolChanged();
+      }
       try { playlists = (await api('DELETE', { id: p.id })).playlists; drawPlaylists(); poolChanged(); }
       catch { toast('Earshot isn’t running. Double-click Start Earshot.bat on the computer, then try again.'); }
     };
     row.append(lab);
-    if (!published) row.append(rm);
+    if (!published || p.mine) row.append(rm);
     return row;
   }));
 }
@@ -375,7 +423,7 @@ $('linkForm').onsubmit = async e => {
   if (!links) return $('links').focus();
   $('addLinks').disabled = true; note.textContent = 'Reading from Spotify…';
   try {
-    const data = await api('POST', { links });
+    const data = published ? await addOnline(links) : await api('POST', { links });
     playlists = data.playlists; drawPlaylists(); poolChanged();
     if (data.added) $('links').value = '';
     note.textContent = [data.added ? `Added ${data.added} ${data.added === 1 ? 'playlist' : 'playlists'}.` : '', ...data.errors].filter(Boolean).join(' ');
