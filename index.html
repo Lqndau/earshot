@@ -279,7 +279,7 @@ textarea { resize: vertical; min-height: 92px; }
             <option value="intro">At the start of the song</option>
             <option value="random">At a random spot</option>
           </select></label>
-        <label class="wide">Decoy songs<small>Extra names for the guess list, so a short library doesn't give the answer away. One per line, as Artist - Title.</small>
+        <label class="wide">Decoy songs<small>Extra names you want in the guess list, on top of the ones already there. One per line, as Artist - Title.</small>
           <textarea class="field" id="decoys"></textarea></label>
       </div>
 
@@ -369,7 +369,7 @@ async function refreshMine() {
   try { saveMine(); } catch {}
   drawPlaylists(); poolChanged();
 }
-let genres = [], pick = 'mine'; // pick: a genre id, 'mine' for your own songs, or 'all'
+let genres = [], decoys = [], pick = 'mine'; // pick: a genre id, 'mine' for your own songs, or 'all'
 let poolCache = {}, choiceCache = null;
 // Everything a round can pick from, without repeats.
 function pool(which = pick) {
@@ -421,6 +421,8 @@ async function loadGenres() {
     if (location.protocol === 'file:') return;
     const res = await fetch('genres.json');
     if (res.ok) genres = await res.json();
+    // Only needed once someone starts typing, so don't hold up the picker.
+    fetch('decoys.json').then(r => r.ok ? r.json() : []).then(d => { decoys = d; choiceCache = null; }).catch(() => {});
   } catch {}
 }
 async function api(method, body) {
@@ -629,7 +631,8 @@ async function playSound(buffer, offset, seconds, { tick, done } = {}) {
 /* ---------- the round ---------- */
 let round = null, queue = [], roundToken = 0;
 const label = s => s.artist ? `${s.artist} - ${s.title}` : s.title;
-const norm = s => s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, ' and ')
+const norm = s => s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+  .replace(/đ|dj/g, 'd').replace(/&/g, ' and ')
   .replace(/[\[(].*?[\])]/g, ' ').replace(/\b(feat|ft)\b.*$/, ' ').replace(/['’]/g, '')
   .replace(/[^\p{L}\p{N}]+/gu, ' ').trim() || s.toLowerCase().trim();
 const secs = n => `${n} s`;
@@ -695,14 +698,21 @@ function addTry(text, kind) {
   togglePlay();
   if (r.over) $('next').focus();
 }
+// The guess list holds every song the game knows, whatever genre is being played,
+// plus extra names, so the suggestions don't narrow it down.
+const core = title => norm(title.split(' - ')[0]);
+const artists = a => a.split(/,\s*/).filter(Boolean).map(norm);
+const songKey = s => (artists(s.artist)[0] || '') + '|' + core(s.title);
+const sharesArtist = (a, b) => artists(a.artist).some(x => artists(b.artist).includes(x));
+const sameSong = (a, b) => norm(label(a)) === norm(label(b)) || core(a.title) === core(b.title) && sharesArtist(a, b);
 const choices = () => {
   if (choiceCache) return choiceCache;
   const seen = new Map();
-  for (const s of pool()) seen.set(norm(label(s)), { title: s.title, artist: s.artist });
-  for (const line of settings.decoys.split('\n')) {
-    if (!line.trim()) continue;
-    const d = fromFilename(line.trim() + '.x');
-    if (!seen.has(norm(label(d)))) seen.set(norm(label(d)), d);
+  const typed = settings.decoys.split('\n').filter(l => l.trim()).map(l => fromFilename(l.trim() + '.x'));
+  // The current pool goes first, so its spelling wins over a duplicate's.
+  for (const s of [...pool(), ...pool('all'), ...decoys, ...typed]) {
+    const key = songKey(s);
+    if (!seen.has(key)) seen.set(key, { title: s.title, artist: s.artist, hay: ' ' + norm(label(s)) + ' ' + label(s).toLowerCase() });
   }
   return choiceCache = [...seen.values()].sort((a, b) => label(a).localeCompare(label(b)));
 };
@@ -714,10 +724,7 @@ function submitGuess() {
   const full = all.find(c => label(c) === text) || all.find(c => norm(label(c)) === n);
   const pick = full || (norm(answer.title) === n ? answer : all.find(c => norm(c.title) === n));
   if (!pick) { $('sub').textContent = 'That isn’t in the song list. Pick one of the suggestions.'; return; }
-  const names = a => a.split(/,\s*/).filter(Boolean).map(norm), theirs = names(answer.artist);
-  const sameArtist = names(pick.artist).some(a => theirs.includes(a));
-  const win = norm(label(pick)) === norm(label(answer));
-  addTry(label(pick), win ? 'win' : sameArtist ? 'near' : 'miss');
+  addTry(label(pick), sameSong(pick, answer) ? 'win' : sharesArtist(pick, answer) ? 'near' : 'miss');
 }
 
 /* ---------- drawing: play ---------- */
@@ -815,10 +822,10 @@ function closeOptions() {
 }
 function drawOptions() {
   const words = norm($('guess').value).split(' ').filter(Boolean);
-  const found = words.length ? choices().filter(c => {
-    const hay = norm(label(c)) + ' ' + label(c).toLowerCase();
-    return words.every(w => hay.includes(w));
-  }).slice(0, 8) : [];
+  // Matches at the start of a word come before matches inside one.
+  const starts = c => words.every(w => c.hay.includes(' ' + w));
+  const hits = words.length ? choices().filter(c => words.every(w => c.hay.includes(w))) : [];
+  const found = [...hits.filter(starts), ...hits.filter(c => !starts(c))].slice(0, 40);
   closeOptions();
   if (!found.length) return;
   $('options').replaceChildren(...found.map((c, i) => {
