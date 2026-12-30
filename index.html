@@ -90,17 +90,29 @@ input[type=range] { accent-color: var(--ink); width: 130px; }
 .dist i.me { background: var(--good); }
 
 /* genre picker */
-#viewPick h2 { font-size: clamp(30px, 6vw, 46px); line-height: 1.05; letter-spacing: -.02em; margin: 8px 0 20px; text-wrap: balance; }
+#viewPick h2 { font-size: clamp(30px, 6vw, 46px); line-height: 1.05; letter-spacing: -.02em; margin: 8px 0 6px; text-wrap: balance; }
 #picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 176px), 1fr)); gap: 12px; }
 .pick {
   position: relative; overflow: hidden; border: 0; border-radius: 16px; min-height: 116px; padding: 14px 16px; text-align: left;
   display: flex; flex-direction: column; justify-content: flex-end; background: var(--c); color: var(--ink);
 }
 .pick::before { /* the dial's rings, spreading from the corner */
-  content: ""; position: absolute; right: -58px; top: -58px; width: 150px; height: 150px; border-radius: 50%; opacity: .3;
+  content: ""; position: absolute; right: -51px; top: -51px; width: 150px; height: 150px; border-radius: 50%; opacity: .3;
   background: repeating-radial-gradient(circle, transparent 0 11px, var(--ink) 11px 13px); transition: transform .25s;
 }
-.pick:hover:not(:disabled)::before { transform: scale(1.35); }
+.pick:hover::before, .pick[aria-checked=true]::before { transform: scale(1.35); }
+.pick i { /* the tick, at the centre of the rings */
+  position: absolute; right: 11px; top: 11px; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center;
+  border: 2px solid var(--ink); background: var(--c); color: transparent;
+}
+.pick[aria-checked=true] { box-shadow: inset 0 0 0 4px var(--ink); }
+.pick[aria-checked=true] i { background: var(--ink); color: var(--card); }
+.pick i svg { width: 14px; }
+.pick.own i { border-color: var(--card); background: var(--ink); }
+.pick.own[aria-checked=true] { box-shadow: inset 0 0 0 4px var(--hot); }
+.pick.own[aria-checked=true] i { background: var(--card); color: var(--ink); }
+#pickBar { position: sticky; top: 0; z-index: 4; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: var(--page); padding: 10px 0 14px; }
+#pickBar span { color: var(--ink-2); }
 .pick b { position: relative; font-size: 22px; line-height: 1.1; }
 .pick small { position: relative; font-size: 14px; }
 .pick.own { background: var(--ink); color: var(--card); }
@@ -188,7 +200,12 @@ textarea { resize: vertical; min-height: 92px; }
   <main>
     <section id="viewPick" hidden>
       <h2>What do you want to guess?</h2>
-      <div id="picks"></div>
+      <div id="pickBar">
+        <button class="btn main" id="pickPlay">Play</button>
+        <button class="btn" id="pickAll"></button>
+        <span id="pickNote" role="status"></span>
+      </div>
+      <div id="picks" role="group" aria-label="Genres"></div>
     </section>
 
     <section id="viewPlay" hidden>
@@ -306,7 +323,7 @@ const load = (key, fallback) => {
   try { return Object.assign(fallback, JSON.parse(localStorage.getItem('earshot.' + key))); } catch { return fallback; }
 };
 const save = (key, value) => { try { localStorage.setItem('earshot.' + key, JSON.stringify(value)); } catch {} };
-const settings = load('settings', { mode: 'normal', from: 'intro', decoys: '', volume: 70, off: {} });
+const settings = load('settings', { mode: 'normal', from: 'intro', decoys: '', volume: 70, off: {}, picks: [] });
 const stats = load('stats', { streak: 0, best: 0, dist: [0,0,0,0,0,0], lost: 0 });
 if (!MODES[settings.mode]) settings.mode = 'normal';
 
@@ -369,13 +386,18 @@ async function refreshMine() {
   try { saveMine(); } catch {}
   drawPlaylists(); poolChanged();
 }
-let genres = [], decoys = [], pick = 'mine'; // pick: a genre id, 'mine' for your own songs, or 'all'
+let genres = [], decoys = [];
+// settings.picks holds what's ticked: genre ids, and 'mine' for your own songs.
+const pickKey = () => [...settings.picks].sort().join();
+let playingKey = null; // the ticks the current round was started with
 let poolCache = {}, choiceCache = null;
 // Everything a round can pick from, without repeats.
-function pool(which = pick) {
+// Defaults to what's ticked; also takes one genre id, 'mine' or 'all'.
+function pool(which = pickKey()) {
   if (poolCache[which]) return poolCache[which];
-  const own = which === 'mine' || which === 'all', first = own ? songs : [];
-  const lists = [...(own ? playlists.filter(p => !settings.off[p.id]) : []), ...genres.filter(g => which === 'all' || which === g.id)];
+  const ids = which.split(','), has = id => which === 'all' || ids.includes(id);
+  const own = has('mine'), first = own ? songs : [];
+  const lists = [...(own ? playlists.filter(p => !settings.off[p.id]) : []), ...genres.filter(g => has(g.id))];
   const seen = new Set(first.map(s => norm(label(s)))), out = [...first];
   for (const p of lists) {
     for (const t of p.tracks) {
@@ -396,34 +418,57 @@ function poolChanged() {
 // Warm to cool, all light enough for dark text.
 const TILES = ['#ff9d7a', '#f7a8c4', '#c3b1f2', '#9cc4f5', '#86d8d0', '#93d79b', '#fff3c4', '#f2b56b'];
 const count = n => `${n} ${n === 1 ? 'song' : 'songs'}`;
+const TICK = '<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 7.5l3 3 6-7"/></svg>';
 function drawPicks() {
   const n = pool('mine').length;
+  if (!n) settings.picks = settings.picks.filter(id => id !== 'mine');
   const items = [{ id: 'mine', name: 'My playlists', note: n ? count(n) : 'Add some first', own: true },
-    ...(genres.length ? [{ id: 'all', name: 'Mix everything', note: count(pool('all').length), own: true }] : []),
     ...genres.map(g => ({ id: g.id, name: g.name, note: count(pool(g.id).length) }))];
   $('picks').replaceChildren(...items.map((it, i) => {
-    const tile = document.createElement('button'), name = document.createElement('b'), note = document.createElement('small');
+    const tile = document.createElement('button'), name = document.createElement('b'), note = document.createElement('small'), tick = document.createElement('i');
     tile.className = it.own ? 'pick own' : 'pick';
+    tile.dataset.id = it.id;
     tile.style.setProperty('--c', TILES[i % TILES.length]);
-    name.textContent = it.name; note.textContent = it.note;
-    tile.append(name, note);
-    tile.onclick = () => it.id === 'mine' && !n ? show('lib') : choosePick(it.id);
+    tile.setAttribute('role', 'checkbox');
+    name.textContent = it.name; note.textContent = it.note; tick.innerHTML = TICK;
+    tile.append(tick, name, note);
+    tile.onclick = () => {
+      if (it.own && !n) return show('lib');
+      const on = settings.picks.includes(it.id);
+      setPicks(on ? settings.picks.filter(id => id !== it.id) : [...settings.picks, it.id]);
+    };
     return tile;
   }));
+  drawTicks();
 }
-function choosePick(id) {
-  if (id !== pick) { pick = id; round = null; queue = []; choiceCache = null; }
-  show('play');
+const everyPick = () => [...(pool('mine').length ? ['mine'] : []), ...genres.map(g => g.id)];
+function setPicks(ids) {
+  settings.picks = ids;
+  save('settings', settings);
+  drawTicks();
 }
-const pickName = () => pick === 'mine' ? 'My playlists' : pick === 'all' ? 'Mix everything' : genres.find(g => g.id === pick).name;
+function drawTicks() {
+  for (const tile of $('picks').children) tile.setAttribute('aria-checked', settings.picks.includes(tile.dataset.id));
+  const n = settings.picks.length ? pool().length : 0;
+  $('pickPlay').disabled = !n;
+  $('pickNote').textContent = n ? count(n) : 'Tick one or more to start.';
+  $('pickAll').textContent = settings.picks.length === everyPick().length ? 'Clear all' : 'Select all';
+}
+function pickName() {
+  const names = settings.picks.map(id => id === 'mine' ? 'My playlists' : genres.find(g => g.id === id).name);
+  return names.length > 1 && names.length === everyPick().length ? 'Everything'
+    : names.length < 3 ? names.join(' + ') : `${names[0]} + ${names.length - 1} more`;
+}
 async function loadGenres() {
   try {
-    if (location.protocol === 'file:') return;
+    if (location.protocol === 'file:') { settings.picks = ['mine']; return; }
     const res = await fetch('genres.json');
     if (res.ok) genres = await res.json();
+    for (const g of genres) for (const t of g.tracks) t.url = 'https://p.scdn.co/mp3-preview/' + t.url; // saved without it to keep the file small
     // Only needed once someone starts typing, so don't hold up the picker.
     fetch('decoys.json').then(r => r.ok ? r.json() : []).then(d => { decoys = d; choiceCache = null; }).catch(() => {});
   } catch {}
+  settings.picks = genres.length ? settings.picks.filter(id => id === 'mine' || genres.some(g => g.id === id)) : ['mine'];
 }
 async function api(method, body) {
   const res = await fetch('api/playlists', body ? { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {});
@@ -653,7 +698,7 @@ function nextSong() {
 }
 async function newRound() {
   stopSound();
-  if (!pool().length) { round = null; return show('lib'); }
+  if (!settings.picks.length || !pool().length) { round = null; return show(genres.length ? 'pick' : 'lib'); }
   const token = ++roundToken;
   round = { song: nextSong(), clips: MODES[settings.mode], tries: [], over: false, won: false, buffer: null, offset: 0, failed: false };
   $('guess').value = '';
@@ -973,18 +1018,26 @@ $('volume').oninput = () => { settings.volume = +$('volume').value; setVolume();
 
 const VIEWS = { pick: ['viewPick', 'navPick'], play: ['viewPlay', 'navPlay'], lib: ['viewLib', 'navLib'] };
 function show(view) {
-  if (view === 'play' && !pool().length) { toast('Add a playlist or a song first.'); view = 'lib'; }
+  if (view === 'play' && !(settings.picks.length && pool().length)) {
+    view = genres.length ? 'pick' : 'lib';
+    toast(genres.length ? 'Tick at least one genre first.' : 'Add a playlist or a song first.');
+  }
   if ($(VIEWS[view][0]).hidden) { stopSound(); scrollTo(0, 0); }
   for (const key in VIEWS) {
     const [section, nav] = VIEWS[key], on = key === view;
     $(section).hidden = !on;
     if (on) $(nav).setAttribute('aria-current', 'page'); else $(nav).removeAttribute('aria-current');
   }
+  if (view === 'play' && playingKey !== pickKey()) { // different ticks: start over from the new mix
+    playingKey = pickKey(); round = null; queue = []; choiceCache = null;
+  }
   if (view === 'play' && (!round || !pool().some(s => s.id === round.song.id))) newRound();
 }
 $('navPick').onclick = $('nowPlaying').onclick = () => show('pick');
 $('navPlay').onclick = () => show('play');
-$('startPlay').onclick = () => choosePick('mine');
+$('startPlay').onclick = () => { setPicks(['mine']); show('play'); };
+$('pickPlay').onclick = () => show('play');
+$('pickAll').onclick = () => setPicks(settings.picks.length === everyPick().length ? [] : everyPick());
 $('navLib').onclick = () => show('lib');
 
 let toastTimer;
