@@ -89,6 +89,25 @@ input[type=range] { accent-color: var(--ink); width: 130px; }
 .dist i { display: block; height: 12px; background: var(--ink); border-radius: 3px; min-width: 3px; }
 .dist i.me { background: var(--good); }
 
+/* genre picker */
+#viewPick h2 { font-size: clamp(30px, 6vw, 46px); line-height: 1.05; letter-spacing: -.02em; margin: 8px 0 20px; text-wrap: balance; }
+#picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 176px), 1fr)); gap: 12px; }
+.pick {
+  position: relative; overflow: hidden; border: 0; border-radius: 16px; min-height: 116px; padding: 14px 16px; text-align: left;
+  display: flex; flex-direction: column; justify-content: flex-end; background: var(--c); color: var(--ink);
+}
+.pick::before { /* the dial's rings, spreading from the corner */
+  content: ""; position: absolute; right: -58px; top: -58px; width: 150px; height: 150px; border-radius: 50%; opacity: .3;
+  background: repeating-radial-gradient(circle, transparent 0 11px, var(--ink) 11px 13px); transition: transform .25s;
+}
+.pick:hover:not(:disabled)::before { transform: scale(1.35); }
+.pick b { position: relative; font-size: 22px; line-height: 1.1; }
+.pick small { position: relative; font-size: 14px; }
+.pick.own { background: var(--ink); color: var(--card); }
+.pick.own::before { background: repeating-radial-gradient(circle, transparent 0 11px, var(--card) 11px 13px); }
+@media (prefers-reduced-motion: reduce) { .pick::before { transition: none; } }
+#nowPlaying { margin-bottom: 14px; }
+
 /* library */
 .total { margin-top: 8px; }
 #linkForm { display: flex; gap: 10px; }
@@ -127,7 +146,11 @@ textarea { resize: vertical; min-height: 92px; }
   .game { grid-template-columns: minmax(0,1fr); }
   .dial { max-width: 300px; }
   header { padding: 12px 0; }
-  nav button { padding: 8px 11px; }
+  nav { gap: 0; }
+  nav button { padding: 8px 10px; font-size: 15px; }
+  #picks { grid-template-columns: 1fr 1fr; }
+  .pick { min-height: 96px; }
+  .pick b { font-size: 19px; }
   .logo { font-size: 23px; gap: 6px; }
   #streak { order: 3; width: 100%; }
   #streak:empty { display: none; }
@@ -156,12 +179,18 @@ textarea { resize: vertical; min-height: 92px; }
     </h1>
     <span id="streak"></span>
     <nav aria-label="Main">
+      <button id="navPick">Genres</button>
       <button id="navPlay">Play</button>
       <button id="navLib">My songs</button>
     </nav>
   </header>
 
   <main>
+    <section id="viewPick" hidden>
+      <h2>What do you want to guess?</h2>
+      <div id="picks"></div>
+    </section>
+
     <section id="viewPlay" hidden>
       <div class="game">
         <div>
@@ -172,6 +201,7 @@ textarea { resize: vertical; min-height: 92px; }
           <label class="volume">Volume <input id="volume" type="range" min="0" max="100"></label>
         </div>
         <div>
+          <button class="btn small" id="nowPlaying"></button>
           <div aria-live="polite">
             <p class="status" id="status"></p>
             <p class="sub" id="sub"></p>
@@ -339,26 +369,59 @@ async function refreshMine() {
   try { saveMine(); } catch {}
   drawPlaylists(); poolChanged();
 }
-// Everything a round can pick from: your files plus each ticked playlist, without repeats.
-let poolCache = null, choiceCache = null;
-function pool() {
-  if (poolCache) return poolCache;
-  const seen = new Set(songs.map(s => norm(label(s)))), out = [...songs];
-  for (const p of playlists) {
-    if (settings.off[p.id]) continue;
+let genres = [], pick = 'mine'; // pick: a genre id, 'mine' for your own songs, or 'all'
+let poolCache = {}, choiceCache = null;
+// Everything a round can pick from, without repeats.
+function pool(which = pick) {
+  if (poolCache[which]) return poolCache[which];
+  const own = which === 'mine' || which === 'all', first = own ? songs : [];
+  const lists = [...(own ? playlists.filter(p => !settings.off[p.id]) : []), ...genres.filter(g => which === 'all' || which === g.id)];
+  const seen = new Set(first.map(s => norm(label(s)))), out = [...first];
+  for (const p of lists) {
     for (const t of p.tracks) {
       const key = norm(label(t));
       if (!seen.has(key)) { seen.add(key); out.push({ ...t, id: 'sp:' + t.id, link: 'https://open.spotify.com/track/' + t.id, start: null }); }
     }
   }
-  return poolCache = out;
+  return poolCache[which] = out;
 }
 function poolChanged() {
-  poolCache = choiceCache = null;
+  poolCache = {}; choiceCache = null;
   queue = [];
-  const n = pool().length;
+  drawPicks();
+  const n = pool('mine').length;
   $('total').textContent = n ? `${n} ${n === 1 ? 'song' : 'songs'} ready to play` : 'Add some songs to start';
   $('startPlay').disabled = !n;
+}
+// Warm to cool, all light enough for dark text.
+const TILES = ['#ff9d7a', '#f7a8c4', '#c3b1f2', '#9cc4f5', '#86d8d0', '#93d79b', '#fff3c4', '#f2b56b'];
+const count = n => `${n} ${n === 1 ? 'song' : 'songs'}`;
+function drawPicks() {
+  const n = pool('mine').length;
+  const items = [{ id: 'mine', name: 'My playlists', note: n ? count(n) : 'Add some first', own: true },
+    ...(genres.length ? [{ id: 'all', name: 'Mix everything', note: count(pool('all').length), own: true }] : []),
+    ...genres.map(g => ({ id: g.id, name: g.name, note: count(pool(g.id).length) }))];
+  $('picks').replaceChildren(...items.map((it, i) => {
+    const tile = document.createElement('button'), name = document.createElement('b'), note = document.createElement('small');
+    tile.className = it.own ? 'pick own' : 'pick';
+    tile.style.setProperty('--c', TILES[i % TILES.length]);
+    name.textContent = it.name; note.textContent = it.note;
+    tile.append(name, note);
+    tile.onclick = () => it.id === 'mine' && !n ? show('lib') : choosePick(it.id);
+    return tile;
+  }));
+}
+function choosePick(id) {
+  if (id !== pick) { pick = id; round = null; queue = []; choiceCache = null; }
+  show('play');
+}
+const pickName = () => pick === 'mine' ? 'My playlists' : pick === 'all' ? 'Mix everything' : genres.find(g => g.id === pick).name;
+async function loadGenres() {
+  try {
+    if (location.protocol === 'file:') return;
+    const res = await fetch('genres.json');
+    if (res.ok) genres = await res.json();
+  } catch {}
 }
 async function api(method, body) {
   const res = await fetch('api/playlists', body ? { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {});
@@ -695,6 +758,7 @@ let artUrl = null;
 function drawRound() {
   const r = round, n = r.tries.length, ready = !!r.buffer;
   drawRings(); drawPlay(false);
+  $('nowPlaying').textContent = `${pickName()} · Change`;
   $('play').disabled = !ready;
   $('streak').textContent = stats.streak ? `Streak ${stats.streak}` : '';
   $('tries').replaceChildren(...r.clips.map((c, i) => {
@@ -900,16 +964,20 @@ for (const key of ['mode', 'from', 'decoys']) {
 $('volume').value = settings.volume;
 $('volume').oninput = () => { settings.volume = +$('volume').value; setVolume(); save('settings', settings); };
 
+const VIEWS = { pick: ['viewPick', 'navPick'], play: ['viewPlay', 'navPlay'], lib: ['viewLib', 'navLib'] };
 function show(view) {
-  const play = view === 'play' && pool().length > 0;
-  if (view === 'play' && !play) toast('Add a playlist or a song first.');
-  if ($(play ? 'viewPlay' : 'viewLib').hidden) stopSound();
-  $('viewPlay').hidden = !play; $('viewLib').hidden = play;
-  $('navPlay').toggleAttribute('aria-current', play); if (play) $('navPlay').setAttribute('aria-current', 'page');
-  $('navLib').toggleAttribute('aria-current', !play); if (!play) $('navLib').setAttribute('aria-current', 'page');
-  if (play && (!round || !pool().some(s => s.id === round.song.id))) newRound();
+  if (view === 'play' && !pool().length) { toast('Add a playlist or a song first.'); view = 'lib'; }
+  if ($(VIEWS[view][0]).hidden) { stopSound(); scrollTo(0, 0); }
+  for (const key in VIEWS) {
+    const [section, nav] = VIEWS[key], on = key === view;
+    $(section).hidden = !on;
+    if (on) $(nav).setAttribute('aria-current', 'page'); else $(nav).removeAttribute('aria-current');
+  }
+  if (view === 'play' && (!round || !pool().some(s => s.id === round.song.id))) newRound();
 }
-$('navPlay').onclick = $('startPlay').onclick = () => show('play');
+$('navPick').onclick = $('nowPlaying').onclick = () => show('pick');
+$('navPlay').onclick = () => show('play');
+$('startPlay').onclick = () => choosePick('mine');
 $('navLib').onclick = () => show('lib');
 
 let toastTimer;
@@ -924,17 +992,18 @@ function toast(text, undo, stay) {
 }
 
 (async () => {
-  await loadPlaylists();
+  await Promise.all([loadPlaylists(), loadGenres()]);
   drawPlaylists();
   try {
     db = await openDb();
     songs = await tx('readonly', s => s.getAll());
   } catch {
-    drawLibrary(); show(pool().length ? 'play' : 'lib');
+    drawLibrary(); show(genres.length ? 'pick' : 'lib');
     return toast('This browser is blocking storage, so your own files can’t be saved. Try a normal (not private) window.');
   }
   drawLibrary();
-  show(pool().length ? 'play' : 'lib');
+  // Opened as a plain file there are no genres, so skip the picker.
+  show(genres.length ? 'pick' : pool().length ? 'play' : 'lib');
 })();
 </script>
 </body>
